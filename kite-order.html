@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action https://kite.zerodha.com; base-uri 'none'">
+<meta name="robots" content="noindex">
+<title>MP Super Algo · order</title>
+<!--
+  MP Super Algo order page (static, no secrets, no tracking, no outside scripts).
+  The order arrives after '#' in the link, which the browser never sends to this page's host.
+  Confirm posts it to Zerodha's own order page (Kite Publisher, kite.zerodha.com/connect/basket), where you log in
+  and place it yourself. This page accepts only LIMIT, MIS orders for NIFTY options on NFO, at most 10 lots of 65.
+-->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.45 -apple-system, system-ui, sans-serif; background: #0b1220; color: #e5e7eb;
+         padding: max(18px, env(safe-area-inset-top)) 18px 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .muted { color: #94a3b8; font-size: 14px; }
+  .card { background: #111a2e; border: 1px solid #1f2a44; border-radius: 14px; padding: 16px; margin: 14px 0; }
+  .side { display: inline-block; font-weight: 700; padding: 2px 10px; border-radius: 8px; }
+  .BUY { background: #064e3b; color: #6ee7b7; } .SELL { background: #4c0519; color: #fda4af; }
+  .sym { font-size: 22px; font-weight: 700; margin: 8px 0 2px; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  td { padding: 6px 0; border-bottom: 1px solid #1f2a44; } td:last-child { text-align: right; font-weight: 600; }
+  button { width: 100%; font: 600 18px system-ui; padding: 16px; border: 0; border-radius: 12px; margin-top: 10px; }
+  #go { background: #2563eb; color: #fff; } #go:disabled { background: #334155; color: #94a3b8; }
+  .warn { background: #422006; border-color: #92400e; color: #fde68a; }
+  .bad { background: #450a0a; border-color: #991b1b; color: #fecaca; }
+  .test { background: #3b0764; border-color: #7e22ce; color: #e9d5ff; font-weight: 700; }
+  #clock { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>MP Super Algo · order</h1>
+<div class="muted">You place the order yourself on Zerodha's page. Nothing is sent from here until you tap Confirm.</div>
+<div id="out"></div>
+<form id="f" method="post" action="https://kite.zerodha.com/connect/basket" style="display:none">
+  <input type="hidden" name="api_key" id="k"><input type="hidden" name="data" id="d">
+</form>
+<script>
+(function () {
+  "use strict";
+  var out = document.getElementById("out");
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function fail(msg) { out.textContent = ""; out.appendChild(el("div", "card bad", msg)); }
+  var MAXQ = 650, SYM = /^NIFTY\d{2}[0-9A-Z]{3}\d{4,6}(CE|PE)$/, KEY = /^[a-z0-9]{6,40}$/;
+
+  function decode(h) {
+    h = h.replace(/^#/, "").replace(/-/g, "+").replace(/_/g, "/");
+    while (h.length % 4) h += "=";
+    var bin = atob(h), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  function check(p) {
+    if (!p || typeof p !== "object") return "This link is not an order.";
+    if (!KEY.test(String(p.k || ""))) return "This link has no valid Kite API key.";
+    if (!Array.isArray(p.o) || p.o.length !== 1) return "This link must hold exactly one order.";
+    var o = p.o[0], keys = Object.keys(o).sort().join(",");
+    if (keys !== "exchange,order_type,price,product,quantity,readonly,tradingsymbol,transaction_type,variety") return "Unexpected fields in the order.";
+    if (o.exchange !== "NFO" || !SYM.test(o.tradingsymbol)) return "Only NIFTY options on NFO are allowed.";
+    if (o.transaction_type !== "BUY" && o.transaction_type !== "SELL") return "Side must be BUY or SELL.";
+    if (o.order_type !== "LIMIT" || o.product !== "MIS" || o.variety !== "regular" || o.readonly !== false) return "Only LIMIT, MIS (intraday) orders are allowed.";
+    if (!(Number.isInteger(o.quantity) && o.quantity > 0 && o.quantity <= MAXQ)) return "Quantity must be 1 to " + MAXQ + ".";
+    if (!(typeof o.price === "number" && o.price > 0 && o.price < 5000)) return "Price is not valid.";
+    if (Math.abs(Math.round(o.price * 20) - o.price * 20) > 1e-6) return "Price must be on the 0.05 tick.";
+    if (!(Number.isInteger(p.at) && Number.isInteger(p.v) && p.v > 0 && p.v <= 3600)) return "The link has no valid time.";
+    return null;
+  }
+
+  var p;
+  try { p = decode(location.hash || ""); } catch (e) { return fail("This link is damaged or incomplete. Open the alert again."); }
+  var err = check(p);
+  if (err) return fail(err);
+  try { history.replaceState(null, "", location.pathname); } catch (e) {}   // the order is not kept in the address bar
+
+  var o = p.o[0], buy = o.transaction_type === "BUY";
+  out.textContent = "";
+  if (p.test) out.appendChild(el("div", "card test", "TEST ONLY. On Kite's page press CANCEL. Do not place this order."));
+  var c = el("div", "card");
+  c.appendChild(el("div", "muted", String(p.t || "")));
+  var s = el("span", "side " + o.transaction_type, buy ? "BUY" : "SELL");
+  c.appendChild(s);
+  c.appendChild(el("div", "sym", o.tradingsymbol));
+  var t = el("table"), rows = [["Exchange", "NFO (intraday, MIS)"], ["Quantity", String(o.quantity)],
+    ["Limit price", "₹" + o.price.toFixed(2)], ["Value about", "₹" + Math.round(o.price * o.quantity).toLocaleString("en-IN")]];
+  rows.forEach(function (r) { var tr = el("tr"); tr.appendChild(el("td", null, r[0])); tr.appendChild(el("td", null, r[1])); t.appendChild(tr); });
+  c.appendChild(t);
+  out.appendChild(c);
+  var age = el("div", "card"); out.appendChild(age);
+  var go = el("button", null, buy ? "Confirm: open BUY on Kite" : "Confirm: open SELL on Kite"); go.id = "go";
+  out.appendChild(go);
+  out.appendChild(el("div", "muted", "Kite will show the same order. Check it there, then tap Place (or Cancel)."));
+
+  function tick() {
+    var secs = Math.floor(Date.now() / 1000) - p.at, left = p.v - secs;
+    if (left > 0) {
+      age.className = secs > 120 ? "card warn" : "card";
+      age.innerHTML = "";
+      age.appendChild(el("span", null, "Sent " + Math.max(0, secs) + " s ago · valid for "));
+      age.appendChild(el("b", null, Math.floor(left / 60) + ":" + ("0" + (left % 60)).slice(-2)));
+      if (!buy && secs > 180) age.appendChild(el("div", null, "Prices may have moved: check the limit on Kite's page and lower it if it does not fill."));
+      go.disabled = false;
+    } else {
+      age.className = "card bad";
+      age.textContent = buy ? "This BUY link has expired: the price has moved since the signal. Skip this trade."
+                            : "This SELL link has expired. Open the Kite app and exit the position there.";
+      go.disabled = true;
+    }
+  }
+  tick(); var timer = setInterval(tick, 1000);
+  go.onclick = function () {
+    tick(); if (go.disabled) return;
+    clearInterval(timer); go.disabled = true; go.textContent = "Opening Kite…";
+    document.getElementById("k").value = p.k;
+    document.getElementById("d").value = JSON.stringify(p.o);
+    document.getElementById("f").submit();
+  };
+})();
+</script>
+</body>
+</html>
